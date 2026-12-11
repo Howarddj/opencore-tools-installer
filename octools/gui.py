@@ -1,6 +1,9 @@
 """Tk window for the installer."""
 
+import os
 import queue
+import shutil
+import tempfile
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -42,10 +45,16 @@ class App:
         self.esp_var = tk.StringVar()
         self.status_labels = {}
         self.version_labels = {}
+        # Keyboard RGB extras
+        self.animate_var = tk.BooleanVar(value=True)
+        self.profile_var = tk.StringVar()
+        self.daemon_var = tk.BooleanVar(value=False)
+        self.daemon_pkg = None
+        self.work = tempfile.mkdtemp(prefix="octools-gui-")
 
         root.title("OpenCore Tools Installer")
         root.configure(bg=self.c["bg"])
-        root.minsize(640, 600)
+        root.minsize(680, 760)
         root.protocol("WM_DELETE_WINDOW", self.close)
         _pick_fonts(root)
         self._style()
@@ -73,12 +82,14 @@ class App:
         px = 36 if self.root.winfo_fpixels("1i") > 130 else 18
         self._imgs = (tk.PhotoImage(data=CHECK_OFF[px]), tk.PhotoImage(data=CHECK_ON[px]))
         s.element_create("Tick.indicator", "image", self._imgs[0], ("selected", self._imgs[1]), sticky="w")
-        for st in ("TCheckbutton", "Panel.TCheckbutton"):
+        for st in ("TCheckbutton", "Panel.TCheckbutton", "Small.TCheckbutton"):
             s.layout(st, [("Checkbutton.padding", {"sticky": "nswe", "children": [
                 ("Tick.indicator", {"side": "left", "sticky": ""}),
                 ("Checkbutton.focus", {"side": "left", "sticky": "w", "children": [
                     ("Checkbutton.label", {"sticky": "nswe"})]})]})])
         s.configure("TCheckbutton", padding=(0, 2))
+        s.configure("Small.TCheckbutton", background=c["panel"], foreground=c["fg"], font=(FONT, 10), padding=(0, 2))
+        s.map("Small.TCheckbutton", background=[("active", c["panel"])])
         s.configure("Panel.TCheckbutton", background=c["panel"], foreground=c["fg"], indicatorbackground=c["panel2"],
                     indicatorforeground=c["fg"], font=(FONT, 12, "bold"))
         s.map("Panel.TCheckbutton", background=[("active", c["panel"])],
@@ -136,6 +147,8 @@ class App:
             st = tk.Label(inner, text=files, bg=c["panel"], fg=c["dim"], font=(FONT, 10, "bold"), anchor="w")
             st.pack(fill="x", padx=(26, 0), pady=(4, 0))
             self.status_labels[t.key] = st
+            if t.key == "rgb":
+                self._build_rgb_extras(inner)
 
         opt = ttk.Frame(outer)
         opt.pack(fill="x", pady=(6, 0))
@@ -161,6 +174,37 @@ class App:
         self.log.pack(side="left", fill="both", expand=True)
         for tag, col in (("ok", c["ok"]), ("warn", c["warn"]), ("bad", c["bad"]), ("head", c["accent_hi"])):
             self.log.tag_configure(tag, foreground=col)
+
+    NO_PROFILE = "None: use the saved look"
+
+    def _build_rgb_extras(self, inner):
+        c = self.c
+        tk.Frame(inner, bg=c["border"], height=1).pack(fill="x", padx=(26, 0), pady=(10, 8))
+        ttk.Label(inner, text="AT BOOT", style="Dim.TLabel", font=(FONT, 8, "bold")).pack(anchor="w", padx=(26, 0))
+        self.animate_chk = ttk.Checkbutton(
+            inner, text="Keep animated effects running until the OS starts (animate)", variable=self.animate_var,
+            style="Small.TCheckbutton")
+        self.animate_chk.pack(anchor="w", padx=(26, 0), pady=(4, 0))
+        row = ttk.Frame(inner, style="Panel.TFrame")
+        row.pack(fill="x", padx=(26, 0), pady=(6, 0))
+        ttk.Label(row, text="Boot profile", style="Panel.TLabel").pack(side="left")
+        self.profile_box = ttk.Combobox(row, textvariable=self.profile_var, state="readonly", width=28,
+                                        font=(FONT, 10))
+        self.profile_box.pack(side="left", padx=(10, 0))
+        self.profile_info = ttk.Label(row, text="", style="Dim.TLabel")
+        self.profile_info.pack(side="left", padx=(10, 0))
+        ttk.Label(inner, text="Saved to the driver's Arguments in config.plist when you press Install / Update. "
+                              "Profiles are made in the Keyboard RGB screen (P).", style="Dim.TLabel",
+                  wraplength=560, justify="left").pack(anchor="w", padx=(26, 0), pady=(4, 0))
+        if core.daemon_supported():
+            tk.Frame(inner, bg=c["border"], height=1).pack(fill="x", padx=(26, 0), pady=(10, 8))
+            ttk.Label(inner, text="AFTER BOOT", style="Dim.TLabel", font=(FONT, 8, "bold")).pack(anchor="w", padx=(26, 0))
+            ttk.Checkbutton(inner, text="Linux service l5prgbd: keeps animated and key-press effects playing in Linux",
+                            variable=self.daemon_var, style="Small.TCheckbutton").pack(anchor="w", padx=(26, 0),
+                                                                                        pady=(4, 0))
+            self.daemon_label = tk.Label(inner, text="", bg=c["panel"], fg=c["dim"], font=(FONT, 10, "bold"),
+                                         anchor="w")
+            self.daemon_label.pack(fill="x", padx=(52, 0), pady=(2, 0))
 
     # ------------------------------------------------------------------------------------------------- plumbing
     def _log_threadsafe(self, msg):
@@ -196,6 +240,7 @@ class App:
         for b in (self.install_btn, self.remove_btn, self.rescan_btn):
             b.configure(state=st)
         self.esp_box.configure(state="disabled" if busy else "readonly")
+        self.profile_box.configure(state="disabled" if busy else "readonly")
         self.status.configure(text=text)
 
     def _worker(self, fn, text):
@@ -229,9 +274,20 @@ class App:
             esps = [core.Esp(self.fixed_esp, f'{self.fixed_esp}  (chosen with --esp)', self.fixed_esp)] \
                 if self.fixed_esp and core.has_oc(self.fixed_esp) else self.finder.find()
             rels = {t.key: core.latest_release(t) for t in core.TOOLS}
+            pkg = None
+            rgb = rels.get("rgb")
+            if core.daemon_supported() and rgb and rgb.tag and not rgb.error:
+                try:
+                    shutil.rmtree(self.work, ignore_errors=True)
+                    self.work = tempfile.mkdtemp(prefix="octools-gui-")
+                    pkg = core.fetch_daemon(rgb, self.work)
+                except Exception as e:
+                    self._log_threadsafe(f"  ! couldn't fetch l5prgbd: {e}")
 
             def apply():
-                self.esps, self.releases = esps, rels
+                self.esps, self.releases, self.daemon_pkg = esps, rels, pkg
+                if core.daemon_supported():
+                    self.daemon_var.set(core.daemon_state()[0] != "missing")
                 self.esp_box["values"] = [e.label for e in esps]
                 if esps:
                     self.esp_box.current(0)
@@ -267,6 +323,51 @@ class App:
                 "partial": ("Partly installed, Install will complete it", c["warn"]),
             }[st]
             sl.configure(text=txt, fg=col)
+        self._show_rgb_extras(esp)
+
+    def _show_rgb_extras(self, esp):
+        c = self.c
+        names = core.list_profiles(esp) if esp else []
+        animate, profile = (True, None)
+        cfg = esp and os.path.join(core.oc_dir(esp), "config.plist")
+        if cfg and os.path.isfile(cfg):
+            try:
+                animate, profile = core.boot_options(cfg)
+            except Exception:
+                pass
+        values = [self.NO_PROFILE] + names
+        if profile and profile not in names:
+            values.append(profile)        # set in config.plist but the file isn't there
+        self.profile_box["values"] = values
+        self.profile_var.set(profile or self.NO_PROFILE)
+        self.animate_var.set(animate)
+        if not esp:
+            info = ""
+        elif profile and profile not in names:
+            info = f"{profile}.cfg is missing from EFI/OC/RgbProfiles"
+        else:
+            info = f"{len(names)} profile{'s' if len(names) != 1 else ''} in EFI/OC/RgbProfiles" if names else \
+                "no profiles saved yet"
+        self.profile_info.configure(text=info)
+        if core.daemon_supported():
+            state, active = core.daemon_state(self.daemon_pkg)
+            rel = self.releases.get("rgb")
+            tag = rel.tag if rel else ""
+            run = {"active": "running", "inactive": "not running", "failed": "failed, see systemctl status l5prgbd",
+                   "activating": "starting"}.get(active, active or "no systemd")
+            txt, col = {
+                "missing": ("Not installed" + ("" if self.daemon_pkg else ": this release has no l5prgbd for Linux"),
+                            c["dim"]),
+                "current": (f"Installed, up to date ({tag}), {run}", c["ok"] if active == "active" else c["warn"]),
+                "other": (f"Installed, update available → {tag}, {run}", c["warn"]),
+                "installed": (f"Installed, {run}", c["ok"] if active == "active" else c["warn"]),
+            }[state]
+            self.daemon_label.configure(text=txt, fg=col)
+
+    def boot_choice(self):
+        p = self.profile_var.get()
+        return {"animate": None if self.animate_var.get() else "off",
+                "profile": None if (not p or p == self.NO_PROFILE) else p}
 
     def _chosen(self):
         keys = [k for k, v in self.sel.items() if v.get()]
@@ -292,8 +393,19 @@ class App:
         if not ok:
             return
 
+        rgb = any(r.tool.key == "rgb" for r in ok)
+        boot = self.boot_choice() if rgb and self.config_var.get() else None
+        daemon = None
+        if rgb and core.daemon_supported() and self.daemon_var.get():
+            if self.daemon_pkg is None:
+                messagebox.showwarning("OpenCore Tools Installer",
+                                       "The latest opencore-l5p-rgb release has no l5prgbd for Linux, so the "
+                                       "service is skipped.")
+            else:
+                daemon = self.daemon_pkg
+
         def work():
-            core.install(esp, ok, config=self.config_var.get(), log=self._log_threadsafe)
+            core.install(esp, ok, config=self.config_var.get(), log=self._log_threadsafe, boot=boot, daemon=daemon)
             self._log_threadsafe("Done. Reboot and pick the new entries in the OpenCore picker.")
         self._worker(work, "Installing…")
 
@@ -303,12 +415,28 @@ class App:
         if not esp or not keys:
             return
         names = ", ".join(core.TOOL_BY_KEY[k].name for k in keys)
-        if not messagebox.askyesno("OpenCore Tools Installer", f"Remove {names} from this EFI partition?"):
+        rgb = "rgb" in keys
+        daemon = rgb and core.daemon_supported() and self.daemon_var.get() and core.daemon_state()[0] != "missing"
+        msg = f"Remove {names} from this EFI partition?"
+        if daemon:
+            msg += "\n\nThe l5prgbd Linux service will be removed too (untick it to keep it)."
+        if not messagebox.askyesno("OpenCore Tools Installer", msg):
             return
+        profiles = False
+        profs = core.list_profiles(esp) if rgb else []
+        if profs:
+            a = messagebox.askyesnocancel(
+                "OpenCore Tools Installer",
+                f"Also delete your {len(profs)} keyboard profile{'s' if len(profs) != 1 else ''} "
+                f"({', '.join(profs)}) from EFI/OC/RgbProfiles?\n\nNo keeps them for when you install it again.")
+            if a is None:
+                return
+            profiles = a
 
         def work():
             self._log_threadsafe(f"Removing {names}")
-            core.remove(esp, keys, config=self.config_var.get(), log=self._log_threadsafe)
+            core.remove(esp, keys, config=self.config_var.get(), log=self._log_threadsafe, profiles=profiles,
+                        daemon=daemon, daemon_pkg=self.daemon_pkg)
             self._log_threadsafe("Done.")
         self._worker(work, "Removing…")
 
@@ -317,6 +445,7 @@ class App:
             return
         try:
             self.finder.release()
+            shutil.rmtree(self.work, ignore_errors=True)
         finally:
             self.root.destroy()
 

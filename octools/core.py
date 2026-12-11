@@ -16,7 +16,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 OWNER = "Howarddj"
 ESP_GUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 WINDOWS = sys.platform == "win32"
@@ -141,7 +141,7 @@ class Release:
     error: str = ""                                 # set when there's no usable release
     urls: dict = field(default_factory=dict)        # asset -> download url
     sha: dict = field(default_factory=dict)         # asset -> sha256 (from the API's digest or SHA256SUMS)
-    extra: dict = field(default_factory=dict)       # other assets we may use (tools-entry.plist)
+    extra: dict = field(default_factory=dict)       # other assets we may use: name -> (url, sha256 or "")
 
 
 def latest_release(tool):
@@ -174,8 +174,10 @@ def latest_release(tool):
                     rel.sha.setdefault(m.group(2), m.group(1).lower())
         except Exception as e:
             rel.error = f"couldn't read SHA256SUMS ({e})"
-    if "tools-entry.plist" in assets:
-        rel.extra["tools-entry.plist"] = assets["tools-entry.plist"]["browser_download_url"]
+    for name in ("tools-entry.plist", DAEMON_ASSET):
+        if name in assets:
+            d = assets[name].get("digest") or ""
+            rel.extra[name] = (assets[name]["browser_download_url"], d[7:].lower() if d.startswith("sha256:") else "")
     return rel
 
 
@@ -481,8 +483,15 @@ def _serialize(root, head):
     return head + body + "\n"
 
 
-def edit_config(cfg_path, mode, tool_keys, tools_entry_override=None, dry=False, log=print):
-    """Add or remove the config.plist entries for tool_keys. Returns True if the file changed (or would)."""
+_BACKED_UP = set()      # config.plist files already backed up in this run
+
+
+def new_run():
+    """Start of an Install/Remove: the first config.plist change of each run gets a backup."""
+    _BACKED_UP.clear()
+
+
+def _load_cfg(cfg_path):
     raw = open(cfg_path, "rb").read()
     model = plistlib.loads(raw)
     text = raw.decode("utf-8-sig")
@@ -495,6 +504,34 @@ def edit_config(cfg_path, mode, tool_keys, tools_entry_override=None, dry=False,
     top = root.find("dict")
     if top is None:
         raise InstallError("config.plist has no top-level <dict>")
+    return head, root, top, model
+
+
+def _write_cfg(cfg_path, head, root, model, dry, log):
+    out = _serialize(root, head)
+    # The edited text must parse to exactly the edited model, or nothing is written.
+    if plistlib.loads(out.encode()) != model:
+        raise InstallError("internal check failed: the edited config.plist didn't match the intended change; "
+                           "nothing was written")
+    if dry:
+        return
+    if cfg_path not in _BACKED_UP:
+        base = f"{cfg_path}.bak-{time.strftime('%Y%m%d-%H%M%S')}"
+        bak, n = base, 2
+        while os.path.exists(bak):          # never overwrite an earlier backup, even within the same second
+            bak, n = f"{base}-{n}", n + 1
+        shutil.copy2(cfg_path, bak)
+        _BACKED_UP.add(cfg_path)
+        log(f"  ✓ config.plist backed up to {os.path.basename(bak)}")
+    tmp = cfg_path + ".octools-tmp"
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        f.write(out)
+    os.replace(tmp, cfg_path)
+
+
+def edit_config(cfg_path, mode, tool_keys, tools_entry_override=None, dry=False, log=print):
+    """Add or remove the config.plist entries for tool_keys. Returns True if the file changed (or would)."""
+    head, root, top, model = _load_cfg(cfg_path)
 
     def section(name, sub):
         """(xml array, model list) for Misc->Tools or UEFI->Drivers, created if missing."""
@@ -545,25 +582,214 @@ def edit_config(cfg_path, mode, tool_keys, tools_entry_override=None, dry=False,
         log("  ! NVRAM → WriteFlash is false: colours saved from Keyboard RGB won't survive a reboot. Set it to true.")
     if not changed:
         return False
-    out = _serialize(root, head)
-    # The edited text must parse to exactly the edited model, or nothing is written.
-    if plistlib.loads(out.encode()) != model:
-        raise InstallError("internal check failed: the edited config.plist didn't match the intended change; "
-                           "nothing was written")
-    if not dry:
-        bak = f"{cfg_path}.bak-{time.strftime('%Y%m%d-%H%M%S')}"
-        shutil.copy2(cfg_path, bak)
-        log(f"  ✓ config.plist backed up to {os.path.basename(bak)}")
-        tmp = cfg_path + ".octools-tmp"
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
-            f.write(out)
-        os.replace(tmp, cfg_path)
+    _write_cfg(cfg_path, head, root, model, dry, log)
     return True
 
 
+
+# Driver Arguments for L5pRgbDxe.efi: space-separated words, "key=value" or a bare flag ("verbose").
+RGB_DRIVER = "L5pRgbDxe.efi"
+
+
+def _split_args(s):
+    return [w for w in (s or "").split() if w]
+
+
+def _arg_get(words, key):
+    for w in words:
+        k, _, v = w.partition("=")
+        if k.lower() == key:
+            return v
+    return None
+
+
+def driver_args(cfg_path):
+    """The L5pRgbDxe.efi entry's Arguments, '' if empty, or None if there's no (dict-style) entry."""
+    model = plistlib.load(open(cfg_path, "rb"))
+    for d in model.get("UEFI", {}).get("Drivers", []):
+        if isinstance(d, dict) and _py_path(d) == RGB_DRIVER.lower():
+            return d.get("Arguments", "")
+    return None
+
+
+def boot_options(cfg_path):
+    """(animate_on, profile_name_or_None) as the driver will see them."""
+    words = _split_args(driver_args(cfg_path) or "")
+    animate = (_arg_get(words, "animate") or "on").lower() != "off"
+    return animate, _arg_get(words, "profile") or None
+
+
+def set_driver_options(cfg_path, changes, dry=False, log=print):
+    """changes: {key: value or None}. None removes the word; other words in Arguments are kept as they are.
+    Returns True if the file changed (or would)."""
+    head, root, top, model = _load_cfg(cfg_path)
+    uefi = _dict_get(top, "UEFI")
+    drivers = _dict_get(uefi, "Drivers") if uefi is not None else None
+    entry = None
+    if drivers is not None:
+        entry = next((e for e in _elems(drivers) if e.tag == "dict" and _entry_path(e) == RGB_DRIVER.lower()), None)
+    if entry is None:
+        log(f"  ! {RGB_DRIVER} has no dict entry in UEFI → Drivers, so its boot options can't be set")
+        return False
+    py = next(d for d in model["UEFI"]["Drivers"] if isinstance(d, dict) and _py_path(d) == RGB_DRIVER.lower())
+    words = _split_args(py.get("Arguments", ""))
+    new = list(words)
+    for key, val in changes.items():
+        idx = [i for i, w in enumerate(new) if w.partition("=")[0].lower() == key]
+        if val is None:
+            new = [w for i, w in enumerate(new) if i not in idx]
+        elif idx:
+            new[idx[0]] = f"{key}={val}"
+            new = [w for i, w in enumerate(new) if i not in idx[1:]]
+        else:
+            new.append(f"{key}={val}")
+    if new == words:
+        return False
+    text = " ".join(new)
+    arg_el = _dict_get(entry, "Arguments")
+    if arg_el is None:
+        _append_key(entry, "Arguments", text, _ws_before(drivers, entry))
+    else:
+        arg_el.text = text or None
+        if arg_el.tag != "string":
+            raise InstallError(f"{RGB_DRIVER}: Arguments isn't a string")
+    py["Arguments"] = text
+    _write_cfg(cfg_path, head, root, model, dry, log)
+    log(f"  ✓ UEFI → Drivers → {RGB_DRIVER} Arguments: \"{text}\"" if text else
+        f"  ✓ UEFI → Drivers → {RGB_DRIVER} Arguments: (empty, the driver uses its defaults)")
+    return True
+
+
+# Profiles: EFI/OC/RgbProfiles/NAME.cfg, made by L5pRgbSetup. The installer never writes them.
+PROFILE_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+
+
+def profiles_dir(esp):
+    return os.path.join(oc_dir(esp), "RgbProfiles")
+
+
+def list_profiles(esp):
+    d = profiles_dir(esp)
+    try:
+        names = [f[:-4] for f in os.listdir(d) if f.lower().endswith(".cfg") and os.path.isfile(os.path.join(d, f))]
+    except OSError:
+        return []
+    return sorted((n for n in names if PROFILE_RE.match(n)), key=str.lower)
+
+
+
+# ----------------------------------------------------------------------------------------------------- l5prgbd
+# The Linux service from opencore-l5p-rgb that keeps the effects going after boot. It is installed with the
+# install.sh in its release tarball, so this app does exactly what the README's "Linux install" describes.
+DAEMON_ASSET = "l5prgbd-linux.tar.gz"
+DAEMON_BIN = "/usr/local/bin/l5prgbd"
+DAEMON_FILES = [DAEMON_BIN, "/etc/systemd/system/l5prgbd.service", "/etc/udev/rules.d/99-l5prgb.rules"]
+
+
+def daemon_supported():
+    return sys.platform.startswith("linux")
+
+
+@dataclass
+class DaemonPkg:
+    dir: str            # unpacked l5prgbd-linux/
+    bin_sha: str        # sha256 of the l5prgbd binary inside
+
+
+def fetch_daemon(rel, work):
+    """Download and unpack the release's l5prgbd tarball into work. Returns DaemonPkg or None if the release
+    has none."""
+    import tarfile
+    if DAEMON_ASSET not in rel.extra:
+        return None
+    url, want = rel.extra[DAEMON_ASSET]
+    tgz = os.path.join(work, DAEMON_ASSET)
+    with open(tgz, "wb") as f:
+        f.write(http_get(url))
+    if want and sha256_file(tgz) != want:
+        raise InstallError(f"{DAEMON_ASSET}: checksum mismatch, not installing")
+    out = os.path.join(work, "daemon")
+    with tarfile.open(tgz) as t:
+        try:
+            t.extractall(out, filter="data")
+        except TypeError:   # Python < 3.12 without the filter argument
+            for m in t.getmembers():
+                if m.name.startswith(("/", "..")) or ".." in m.name.split("/") or not (m.isfile() or m.isdir()):
+                    raise InstallError(f"{DAEMON_ASSET}: unexpected entry {m.name}")
+            t.extractall(out)
+    d = os.path.join(out, "l5prgbd-linux")
+    for need in ("install.sh", "l5prgbd"):
+        if not os.path.isfile(os.path.join(d, need)):
+            raise InstallError(f"{DAEMON_ASSET} has no {need}")
+    return DaemonPkg(d, sha256_file(os.path.join(d, "l5prgbd")))
+
+
+def daemon_state(pkg=None):
+    """'missing', 'current', 'other' (installed, differs from pkg) or 'installed' (no pkg to compare), plus
+    systemd's view of the service ('active', 'inactive', 'failed', ... or '')."""
+    if not os.path.isfile(DAEMON_BIN):
+        return "missing", ""
+    state = "installed" if pkg is None else ("current" if sha256_file(DAEMON_BIN) == pkg.bin_sha else "other")
+    try:
+        active = run(["systemctl", "is-active", "l5prgbd.service"]).stdout.strip()
+    except OSError:
+        active = ""
+    return state, active
+
+
+def _run_logged(cmd, log, cwd=None):
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **_hidden())
+    for line in p.stdout:
+        log("    " + line.rstrip())
+    return p.wait()
+
+
+def install_daemon(pkg, dry=False, log=print):
+    log("l5prgbd (Linux service)")
+    cmd = ["sh", os.path.join(pkg.dir, "install.sh")] + (["--dry-run"] if dry else [])
+    if _run_logged(cmd, log, cwd=pkg.dir):
+        raise InstallError("l5prgbd's install.sh failed (see the log)")
+    if dry:
+        log("  · dry run, nothing changed")
+    else:
+        active = daemon_state(pkg)[1]
+        log("  ✓ l5prgbd installed" + (f", service {active}" if active else
+                                     " (no systemd here: start /usr/local/bin/l5prgbd from your init system)"))
+
+
+def remove_daemon(pkg=None, dry=False, log=print):
+    """Uninstall with the release's install.sh when we have it, otherwise remove the same files by hand."""
+    log("l5prgbd (Linux service)")
+    if not os.path.isfile(DAEMON_BIN) and not any(os.path.exists(f) for f in DAEMON_FILES):
+        log("  = not installed")
+        return
+    if pkg:
+        cmd = ["sh", os.path.join(pkg.dir, "install.sh"), "--uninstall"] + (["--dry-run"] if dry else [])
+        if _run_logged(cmd, log, cwd=pkg.dir):
+            raise InstallError("l5prgbd's install.sh --uninstall failed (see the log)")
+        return
+    if dry:
+        log("  · would stop the service and remove " + ", ".join(DAEMON_FILES))
+        return
+    def maybe(cmd):     # systemctl / udevadm may not exist (no systemd); the files go either way
+        if shutil.which(cmd[0]):
+            run(cmd)
+    maybe(["systemctl", "disable", "--now", "l5prgbd.service"])
+    for f in DAEMON_FILES:
+        if os.path.exists(f):
+            os.remove(f)
+            log(f"  ✓ removed {f}")
+    maybe(["systemctl", "daemon-reload"])
+    maybe(["udevadm", "control", "--reload-rules"])
+    log("  ✓ kept /etc/default/l5prgbd (your options)")
+
+
 # ----------------------------------------------------------------------------------------------------- actions
-def install(esp, releases, config=True, dry=False, log=print):
-    """Install/update the tools whose releases are given. Returns the keys installed."""
+def install(esp, releases, config=True, dry=False, log=print, boot=None, daemon=None):
+    """Install/update the tools whose releases are given. Returns the keys installed.
+    boot: {"animate": None|"off", "profile": None|NAME} for the RGB driver's Arguments (None = leave as is).
+    daemon: a DaemonPkg to install or update l5prgbd with (Linux)."""
+    new_run()
     oc = oc_dir(esp)
     work = tempfile.mkdtemp(prefix="octools-")
     done = []
@@ -578,7 +804,7 @@ def install(esp, releases, config=True, dry=False, log=print):
             log("  ✓ checksums match" if checked else "  · release publishes no checksums to check against")
             if rel.tool.key == "partmgr" and "tools-entry.plist" in rel.extra:
                 try:
-                    override = plistlib.loads(http_get(rel.extra["tools-entry.plist"]))
+                    override = plistlib.loads(http_get(rel.extra["tools-entry.plist"][0]))
                 except Exception:
                     override = None
         need = sum(os.path.getsize(p) for fs in files.values() for p in fs.values())
@@ -602,14 +828,23 @@ def install(esp, releases, config=True, dry=False, log=print):
             done.append(rel.tool.key)
         if config and done:
             log("config.plist")
-            if not edit_config(os.path.join(oc, "config.plist"), "add", done, override, dry, log):
+            changed = edit_config(os.path.join(oc, "config.plist"), "add", done, override, dry, log)
+            if boot and "rgb" in done:
+                changed |= set_driver_options(os.path.join(oc, "config.plist"), boot, dry, log)
+            if not changed:
                 log("  nothing to change")
+        if boot and boot.get("profile") and not os.path.isfile(os.path.join(profiles_dir(esp), boot["profile"] + ".cfg")):
+            log(f"  ! profile {boot['profile']} isn't in EFI/OC/RgbProfiles; the driver will skip it")
+        if daemon is not None:
+            install_daemon(daemon, dry, log)
         return done
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def remove(esp, tool_keys, config=True, dry=False, log=print):
+def remove(esp, tool_keys, config=True, dry=False, log=print, profiles=False, daemon=False, daemon_pkg=None):
+    """profiles: also delete EFI/OC/RgbProfiles. daemon: also uninstall l5prgbd (Linux)."""
+    new_run()
     oc = oc_dir(esp)
     for key in tool_keys:
         for f in TOOL_BY_KEY[key].files:
@@ -618,7 +853,17 @@ def remove(esp, tool_keys, config=True, dry=False, log=print):
                 if not dry:
                     os.remove(p)
                 log(f"  ✓ removed {f.subdir}/{f.asset}")
+    if "rgb" in tool_keys:
+        names = list_profiles(esp)
+        if profiles and os.path.isdir(profiles_dir(esp)):
+            if not dry:
+                shutil.rmtree(profiles_dir(esp))
+            log(f"  ✓ removed RgbProfiles ({len(names)} profile{'s' if len(names) != 1 else ''})")
+        elif names:
+            log(f"  = kept RgbProfiles: {', '.join(names)}")
     if config:
         log("config.plist")
         if not edit_config(os.path.join(oc, "config.plist"), "remove", tool_keys, None, dry, log):
             log("  nothing to change")
+    if daemon and "rgb" in tool_keys:
+        remove_daemon(daemon_pkg, dry, log)

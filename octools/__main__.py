@@ -86,8 +86,27 @@ def cli(a):
             q = "Remove" if a.remove else "Install/update"
             if input(f"   {q} {' + '.join(keys)} here? [Y/n] ").strip().lower() not in ("", "y", "yes"):
                 return
+        pkg = None
+        work = None
+        if "rgb" in keys and core.daemon_supported() and a.service is not False:
+            want = a.service or core.daemon_state()[0] != "missing"   # default: keep an installed one up to date
+            if want:
+                import tempfile
+                work = tempfile.mkdtemp(prefix="octools-")
+                rel = core.latest_release(core.TOOL_BY_KEY["rgb"])
+                pkg = core.fetch_daemon(rel, work) if not rel.error else None
+                if pkg is None and not a.remove:
+                    print("  ! the latest opencore-l5p-rgb release has no l5prgbd for Linux; service skipped")
+        elif a.service and not core.daemon_supported():
+            print("  ! l5prgbd (--service) is only installed on Linux")
+        boot = {}
+        if a.animate:
+            boot["animate"] = None if a.animate == "on" else "off"
+        if a.boot_profile:
+            boot["profile"] = None if a.boot_profile.lower() == "none" else a.boot_profile
         if a.remove:
-            core.remove(esp, keys, config=not a.no_config, dry=a.dry_run, log=log)
+            core.remove(esp, keys, config=not a.no_config, dry=a.dry_run, log=log, profiles=a.remove_profiles,
+                        daemon=bool(a.service), daemon_pkg=pkg)
         else:
             rels = []
             for k in keys:
@@ -99,7 +118,11 @@ def cli(a):
                     rels.append(r)
             if not rels:
                 sys.exit("Nothing to install.")
-            core.install(esp, rels, config=not a.no_config, dry=a.dry_run, log=log)
+            core.install(esp, rels, config=not a.no_config, dry=a.dry_run, log=log, boot=boot or None,
+                         daemon=pkg if (a.service is not False and pkg) else None)
+        if work:
+            import shutil
+            shutil.rmtree(work, ignore_errors=True)
         print(":: Done.")
     except core.InstallError as e:
         sys.exit(f"error: {e}")
@@ -118,6 +141,17 @@ def main():
     p.add_argument("--no-config", action="store_true", help="don't touch config.plist")
     p.add_argument("--dry-run", action="store_true", help="show what would happen, change nothing")
     p.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
+    g = p.add_argument_group("Keyboard RGB (opencore-l5p-rgb)")
+    g.add_argument("--animate", choices=["on", "off"],
+                   help="keep animated effects running until the OS starts (driver argument animate=)")
+    g.add_argument("--boot-profile", metavar="NAME",
+                   help="profile from EFI/OC/RgbProfiles to use at every boot (driver argument profile=), or 'none'")
+    s = g.add_mutually_exclusive_group()
+    s.add_argument("--service", dest="service", action="store_true", default=None,
+                   help="Linux: install/update the l5prgbd service (default: update it if it's installed); with "
+                        "--remove, remove it too")
+    s.add_argument("--no-service", dest="service", action="store_false", help="Linux: leave l5prgbd alone")
+    g.add_argument("--remove-profiles", action="store_true", help="with --remove: also delete EFI/OC/RgbProfiles")
     p.add_argument("--version", action="version", version=core.APP_VERSION)
     a = p.parse_args()
 

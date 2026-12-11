@@ -52,36 +52,63 @@ jobs:
           curl -fsSL --retry 3 -o oc.zip https://github.com/acidanthera/OpenCorePkg/releases/download/$OC_VERSION/OpenCore-$OC_VERSION-RELEASE.zip
           python -c "import zipfile; zipfile.ZipFile('oc.zip').extractall('oc')"
           mkdir -p esp/EFI && cp -r oc/X64/EFI/OC esp/EFI/ && cp oc/Docs/Sample.plist esp/EFI/OC/config.plist
-      - name: Install, re-run, remove (Linux)
+      - name: Install, re-run, options, remove (Linux)
         if: runner.os == 'Linux'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          B=out/${{ matrix.bin }}
-          sudo -E $B --cli --esp esp -y
-          python ci/check_esp.py esp installed oc/Docs/Sample.plist
-          sudo -E $B --cli --esp esp -y | tee rerun.log
-          grep -q "already there" rerun.log && ! grep -q "backed up" rerun.log
-          sudo -E $B --cli --esp esp -y --remove
-          python ci/check_esp.py esp removed oc/Docs/Sample.plist
-      - name: Install, re-run, remove (Windows)
+          B="sudo -E out/${{ matrix.bin }} --cli --esp esp -y"
+          C="python ci/check_esp.py esp"
+          O=oc/Docs/Sample.plist
+          mkdir -p esp/EFI/OC/RgbProfiles && printf 'effect=fire\nspeed=3\n' > esp/EFI/OC/RgbProfiles/Gaming.cfg
+          # tools + boot options + the l5prgbd service
+          $B --animate off --boot-profile Gaming --service
+          $C installed $O "animate=off profile=Gaming" --profiles yes
+          test -x /usr/local/bin/l5prgbd && test -f /etc/systemd/system/l5prgbd.service && test -f /etc/default/l5prgbd
+          systemctl is-enabled l5prgbd.service
+          # re-run: nothing to change, no new backup; the service is kept up to date by default
+          $B | tee rerun.log
+          grep -q "already there" rerun.log && ! grep -q "backed up" rerun.log && grep -q "l5prgbd installed" rerun.log
+          $C installed $O "animate=off profile=Gaming"
+          # options back to defaults: Arguments empty again
+          $B --animate on --boot-profile none --no-service
+          $C installed $O EMPTY
+          # remove keeps profiles and the service unless asked
+          $B --remove
+          $C removed $O --profiles yes
+          test -x /usr/local/bin/l5prgbd
+          # remove everything
+          $B --no-service
+          $B --remove --remove-profiles --service
+          $C removed $O --profiles no
+          test ! -e /usr/local/bin/l5prgbd && test ! -e /etc/systemd/system/l5prgbd.service
+          ! systemctl is-enabled l5prgbd.service 2>/dev/null
+      - name: Install, re-run, options, remove (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          $b = "out\${{ matrix.bin }}"; $esp = (Resolve-Path esp).Path
+          $b = "out\${{ matrix.bin }}"; $esp = (Resolve-Path esp).Path; $o = "oc/Docs/Sample.plist"
           function Run($a) {
-            $p = Start-Process $b -ArgumentList $a -Wait -PassThru
+            $p = Start-Process $b -ArgumentList "--cli --esp `"$esp`" -y $a" -Wait -PassThru
             if ($p.ExitCode -ne 0) { throw "exit $($p.ExitCode): $a" }
           }
-          Run "--cli --esp `"$esp`" -y"
-          python ci/check_esp.py esp installed oc/Docs/Sample.plist; if ($LASTEXITCODE) { exit 1 }
-          Run "--cli --esp `"$esp`" -y"
-          python ci/check_esp.py esp installed oc/Docs/Sample.plist; if ($LASTEXITCODE) { exit 1 }
+          function Check { python ci/check_esp.py esp @args; if ($LASTEXITCODE) { throw "check failed: $args" } }
+          New-Item -ItemType Directory esp\EFI\OC\RgbProfiles -Force | Out-Null
+          Set-Content esp\EFI\OC\RgbProfiles\Gaming.cfg "effect=fire`nspeed=3"
+          Run "--animate off --boot-profile Gaming --service"
+          Check installed $o "animate=off profile=Gaming" --profiles yes
+          Run ""
+          Check installed $o "animate=off profile=Gaming"
           if ((Get-ChildItem esp\EFI\OC -Filter 'config.plist.bak-*').Count -ne 1) { throw "re-run changed config.plist" }
-          Run "--cli --esp `"$esp`" -y --remove"
-          python ci/check_esp.py esp removed oc/Docs/Sample.plist; if ($LASTEXITCODE) { exit 1 }
+          Run "--animate on --boot-profile none"
+          Check installed $o EMPTY
+          Run "--remove"
+          Check removed $o --profiles yes
+          Run ""
+          Run "--remove --remove-profiles"
+          Check removed $o --profiles no
       - name: Partition search (real ESP without OpenCore; mounts it, finds nothing, unmounts)
         if: runner.os == 'Linux'
         run: |

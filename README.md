@@ -25,7 +25,18 @@ Neither needs Python or anything else installed.
 - **Install / Update** downloads the latest release of each ticked tool and checks it against the SHA-256 that GitHub publishes. It copies only the files that changed, then adds any missing config.plist entries.
 - **Remove** deletes the files and their config.plist entries.
 
-**config.plist:** before changing it, the app saves a copy as `config.plist.bak-<date>`. It changes only the entries it adds or removes, so the rest of the file stays exactly as it was. Before it writes, it re-reads the edited file to make sure it says exactly what was intended. Entries you already have are left alone, including disabled ones. It warns you if `NVRAM → WriteFlash` is false, because then colours saved from Keyboard RGB won't survive a reboot. Untick *Add / remove the config.plist entries* to only copy files.
+**config.plist:** before changing it, the app saves a copy as `config.plist.bak-<date>`. It changes only the entries it adds or removes, so the rest of the file stays exactly as it was. Before it writes, it re-reads the edited file to make sure it says exactly what was intended. Each run makes one backup, and never overwrites an earlier one. Entries you already have are left alone, including disabled ones. It warns you if `NVRAM → WriteFlash` is false, because then colours saved from Keyboard RGB won't survive a reboot. Untick *Add / remove the config.plist entries* to only copy files.
+
+## Keyboard RGB extras
+
+The Keyboard RGB card also covers the newer parts of [opencore-l5p-rgb](https://github.com/Howarddj/opencore-l5p-rgb) (v0.5.0 and later):
+
+- **Keep animated effects running until the OS starts**: when unticked, this adds `animate=off` to the driver's `Arguments`. Use it if the OpenCore picker misbehaves with an animated effect.
+- **Boot profile**: lists the profiles you saved in the Keyboard RGB setup screen (`EFI/OC/RgbProfiles/*.cfg`). Picking one adds `profile=NAME` to the driver's `Arguments`, so that look is used at every boot without saving to NVRAM. *None* uses the look saved with *Save for boot*. If config.plist names a profile whose file is missing, the app tells you.
+
+  Both settings are written when you press **Install / Update**. Any other words you put in the driver's `Arguments` yourself, such as `effect=` or `verbose`, are kept.
+- **Linux service l5prgbd** (Linux only): installs, updates or removes the helper that keeps animated and key-press effects playing after Linux starts. The app downloads `l5prgbd-linux.tar.gz` from the same release, checks its SHA-256 and runs its own `install.sh`. That sets up the systemd service, the udev rule and `/etc/default/l5prgbd`, and installs hidapi if it's missing. The card shows whether the service is installed, up to date and running. Nothing for it goes on the EFI partition.
+- **Profiles are kept when you remove the tool.** Remove asks whether to delete them as well.
 
 ## Command line
 
@@ -38,6 +49,18 @@ sudo ./opencore-tools-installer-linux-x86_64 --cli --remove
 sudo ./opencore-tools-installer-linux-x86_64 --cli --dry-run       # show what would happen
 sudo ./opencore-tools-installer-linux-x86_64 --cli --esp /efi -y   # this ESP, no questions
 ```
+
+Keyboard RGB options:
+
+```sh
+sudo ./opencore-tools-installer-linux-x86_64 --cli --boot-profile Gaming   # or --boot-profile none
+sudo ./opencore-tools-installer-linux-x86_64 --cli --animate off           # or on
+sudo ./opencore-tools-installer-linux-x86_64 --cli --service               # also install/update l5prgbd (Linux)
+sudo ./opencore-tools-installer-linux-x86_64 --cli --no-service            # leave l5prgbd alone
+sudo ./opencore-tools-installer-linux-x86_64 --cli --remove --service --remove-profiles   # remove everything
+```
+
+Without `--service` or `--no-service`, an l5prgbd that's already installed is kept up to date, and one that isn't installed is left uninstalled. `--remove` keeps l5prgbd and your profiles unless you add `--service` or `--remove-profiles`.
 
 On Windows: `OpenCore-Tools-Installer.exe --cli ...` from an administrator terminal. `--esp` also works with the window, to skip the search.
 
@@ -52,6 +75,6 @@ pyinstaller --onefile --windowed --name opencore-tools-installer --collect-data 
 sudo -E python3 octools-installer.py
 ```
 
-It needs Python 3.9 or newer with Tk 8.6 (`pacman -S tk`). The CI builds both binaries on every push. It then uses each binary to install both tools into OpenCore 1.0.8's EFI folder, checks the files and config.plist, re-runs, removes everything, and checks that config.plist matches the original byte for byte. It also runs the partition search on the runner's real EFI partition and starts the window. Pushing a `v*` tag publishes a release with both binaries and `SHA256SUMS`.
+It needs Python 3.9 or newer with Tk 8.6 (`pacman -S tk`). The CI builds both binaries on every push. It then uses each binary to install both tools into OpenCore 1.0.8's EFI folder and checks the files and config.plist. It sets and clears the Keyboard RGB boot options with a test profile, re-runs, then removes everything and checks that profiles are kept unless asked and that config.plist matches the original byte for byte. On Linux it also installs, updates and removes the l5prgbd service on the runner. It also runs the partition search on the runner's real EFI partition and starts the window. Pushing a `v*` tag publishes a release with both binaries and `SHA256SUMS`.
 
 MIT licence.

@@ -16,7 +16,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 OWNER = "Howarddj"
 ESP_GUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 WINDOWS = sys.platform == "win32"
@@ -39,9 +39,9 @@ class Tool:
     entries: list   # (section, dict) for config.plist; section is "Tools" or "Drivers"
 
 
-def _tool_entry(name, path, comment, realpath):
+def _tool_entry(name, path, comment, realpath, nvram=False):
     return {"Arguments": "", "Auxiliary": False, "Comment": comment, "Enabled": True, "Flavour": "Auto",
-            "FullNvramAccess": False, "Name": name, "Path": path, "RealPath": realpath, "TextMode": True}
+            "FullNvramAccess": nvram, "Name": name, "Path": path, "RealPath": realpath, "TextMode": True}
 
 
 TOOLS = [
@@ -57,6 +57,12 @@ TOOLS = [
                        "Enabled": True, "LoadEarly": False, "Path": "L5pRgbDxe.efi"}),
           ("Tools", _tool_entry("Keyboard RGB", "L5pRgbSetup.efi",
                                 "Keyboard lighting (github.com/Howarddj/opencore-l5p-rgb)", False))]),
+    Tool("bootmgr", "Boot Option Manager", "opencore-bootmgr",
+         "Edit the firmware's Boot#### / BootOrder entries from the OpenCore picker",
+         [ToolFile("BootMgr.efi", "Tools")],
+         # FullNvramAccess: it edits the firmware's real Boot#### variables (see its README).
+         [("Tools", _tool_entry("Boot Option Manager", "BootMgr.efi",
+                                "Boot Option Manager (github.com/Howarddj/opencore-bootmgr)", False, nvram=True))]),
 ]
 TOOL_BY_KEY = {t.key: t for t in TOOLS}
 
@@ -578,6 +584,10 @@ def edit_config(cfg_path, mode, tool_keys, tools_entry_override=None, dry=False,
                     changed = True
                     log(f"  - {where}: removed {entry['Path']}")
                 arr_py[:] = [x for x in arr_py if _py_path(x) != want]
+    if mode == "add" and "bootmgr" in tool_keys and \
+            model.get("UEFI", {}).get("Quirks", {}).get("RequestBootVarRouting") is True:
+        log("  ! UEFI → Quirks → RequestBootVarRouting is on: OpenCore may redirect Boot Option Manager's changes, "
+            "so they can vanish after a restart. Take a backup (B) in it before your first edit.")
     if mode == "add" and "rgb" in tool_keys and model.get("NVRAM", {}).get("WriteFlash") is False:
         log("  ! NVRAM → WriteFlash is false: colours saved from Keyboard RGB won't survive a reboot. Set it to true.")
     if not changed:
@@ -861,6 +871,11 @@ def remove(esp, tool_keys, config=True, dry=False, log=print, profiles=False, da
             log(f"  ✓ removed RgbProfiles ({len(names)} profile{'s' if len(names) != 1 else ''})")
         elif names:
             log(f"  = kept RgbProfiles: {', '.join(names)}")
+    if "bootmgr" in tool_keys:
+        # Boot Option Manager writes its boot-configuration backups to the root of the partition it runs from.
+        kept = [b for b in ("BootMgr.bak", "BootMgr.auto.bak") if os.path.isfile(os.path.join(esp.root, b))]
+        if kept:
+            log(f"  = kept your boot configuration backups: {', '.join(kept)} (in the partition's root)")
     if config:
         log("config.plist")
         if not edit_config(os.path.join(oc, "config.plist"), "remove", tool_keys, None, dry, log):

@@ -135,7 +135,8 @@ def main():
                                 description="Install or update opencore-partmgr and opencore-l5p-rgb on the OpenCore "
                                             "EFI partition. Opens a window unless --cli is given.")
     p.add_argument("--cli", action="store_true", help="run in the terminal instead of opening a window")
-    p.add_argument("--only", choices=["all", "partmgr", "rgb"], default="all")
+    p.add_argument("--only", choices=["all"] + [t.key for t in core.TOOLS], default="all",
+                   help="one tool: " + ", ".join(f"{t.key} ({t.name})" for t in core.TOOLS))
     p.add_argument("--esp", help="the ESP's folder (mount point or drive, e.g. /efi or S:\\) instead of searching")
     p.add_argument("--remove", action="store_true", help="uninstall the files and their config.plist entries")
     p.add_argument("--no-config", action="store_true", help="don't touch config.plist")

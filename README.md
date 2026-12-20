@@ -1,11 +1,12 @@
 # OpenCore Tools Installer
 
-A small app for Linux and Windows that installs and updates two OpenCore tools on your OpenCore EFI partition:
+A small app for Linux and Windows that installs and updates three OpenCore tools on your OpenCore EFI partition:
 
 | Tool | Files | config.plist entries |
 |---|---|---|
 | [opencore-partmgr](https://github.com/Howarddj/opencore-partmgr): Partition Manager | `EFI/OC/Tools/PartMgr.efi` | Misc → Tools: *Partition Manager* |
 | [opencore-l5p-rgb](https://github.com/Howarddj/opencore-l5p-rgb): Keyboard RGB | `EFI/OC/Drivers/L5pRgbDxe.efi`, `EFI/OC/Tools/L5pRgbSetup.efi` | UEFI → Drivers: *L5pRgbDxe.efi*; Misc → Tools: *Keyboard RGB* |
+| [opencore-bootmgr](https://github.com/Howarddj/opencore-bootmgr): Boot Option Manager | `EFI/OC/Tools/BootMgr.efi` | Misc → Tools: *Boot Option Manager*, with `FullNvramAccess` on |
 
 ![The app](docs/screenshot.png)
 
@@ -38,13 +39,21 @@ The Keyboard RGB card also covers the newer parts of [opencore-l5p-rgb](https://
 - **Linux service l5prgbd** (Linux only): installs, updates or removes the helper that keeps animated and key-press effects playing after Linux starts. The app downloads `l5prgbd-linux.tar.gz` from the same release, checks its SHA-256 and runs its own `install.sh`. That sets up the systemd service, the udev rule and `/etc/default/l5prgbd`, and installs hidapi if it's missing. The card shows whether the service is installed, up to date and running. Nothing for it goes on the EFI partition.
 - **Profiles are kept when you remove the tool.** Remove asks whether to delete them as well.
 
+## Boot Option Manager
+
+Boot Option Manager edits the firmware's real `Boot####` / `BootOrder` variables, so its Misc → Tools entry gets `FullNvramAccess` set to true, as its README asks.
+
+If **UEFI → Quirks → RequestBootVarRouting** is on, the app warns you. It's on in OpenCore's sample config and in most configs. With it on, OpenCore may redirect boot-entry changes into its own storage, so an edit can look applied and be gone after a restart. Take a backup (`B`) in Boot Option Manager before your first real edit.
+
+Removing the tool keeps the backups it wrote to the root of the partition (`BootMgr.bak`, `BootMgr.auto.bak`).
+
 ## Command line
 
 The same binary works without the window:
 
 ```sh
-sudo ./opencore-tools-installer-linux-x86_64 --cli                 # both tools
-sudo ./opencore-tools-installer-linux-x86_64 --cli --only partmgr  # or --only rgb
+sudo ./opencore-tools-installer-linux-x86_64 --cli                 # all three tools
+sudo ./opencore-tools-installer-linux-x86_64 --cli --only bootmgr  # or partmgr, rgb
 sudo ./opencore-tools-installer-linux-x86_64 --cli --remove
 sudo ./opencore-tools-installer-linux-x86_64 --cli --dry-run       # show what would happen
 sudo ./opencore-tools-installer-linux-x86_64 --cli --esp /efi -y   # this ESP, no questions
@@ -75,6 +84,6 @@ pyinstaller --onefile --windowed --name opencore-tools-installer --collect-data 
 sudo -E python3 octools-installer.py
 ```
 
-It needs Python 3.9 or newer with Tk 8.6 (`pacman -S tk`). The CI builds both binaries on every push. It then uses each binary to install both tools into OpenCore 1.0.8's EFI folder and checks the files and config.plist. It sets and clears the Keyboard RGB boot options with a test profile, re-runs, then removes everything and checks that profiles are kept unless asked and that config.plist matches the original byte for byte. On Linux it also installs, updates and removes the l5prgbd service on the runner. It also runs the partition search on the runner's real EFI partition and starts the window. Pushing a `v*` tag publishes a release with both binaries and `SHA256SUMS`.
+It needs Python 3.9 or newer with Tk 8.6 (`pacman -S tk`). The CI builds both binaries on every push. It then uses each binary to install all three tools into OpenCore 1.0.8's EFI folder and checks the files and config.plist. It sets and clears the Keyboard RGB boot options with a test profile, re-runs, then removes everything and checks that profiles are kept unless asked and that config.plist matches the original byte for byte. On Linux it also installs, updates and removes the l5prgbd service on the runner. It also runs the partition search on the runner's real EFI partition and starts the window. Pushing a `v*` tag publishes a release with both binaries and `SHA256SUMS`.
 
 MIT licence.

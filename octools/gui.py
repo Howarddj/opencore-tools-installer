@@ -54,7 +54,7 @@ class App:
 
         root.title("OpenCore Tools Installer")
         root.configure(bg=self.c["bg"])
-        root.minsize(680, 760)
+        root.minsize(680, 860)
         root.protocol("WM_DELETE_WINDOW", self.close)
         _pick_fonts(root)
         self._style()
@@ -166,7 +166,7 @@ class App:
 
         logf = tk.Frame(outer, bg=c["log"], highlightthickness=1, highlightbackground=c["border"])
         logf.pack(fill="both", expand=True)
-        self.log = tk.Text(logf, bg=c["log"], fg=c["fg"], insertbackground=c["fg"], relief="flat", height=10,
+        self.log = tk.Text(logf, bg=c["log"], fg=c["fg"], insertbackground=c["fg"], relief="flat", height=6,
                            font=(MONO, 9), wrap="word", padx=10, pady=8, state="disabled", borderwidth=0)
         sb = ttk.Scrollbar(logf, orient="vertical", command=self.log.yview)
         self.log.configure(yscrollcommand=sb.set)

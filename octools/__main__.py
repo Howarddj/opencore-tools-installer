@@ -82,6 +82,15 @@ def cli(a):
                     sys.exit("No partition chosen.")
                 esp = esps[int(n) - 1]
         print(f":: OpenCore EFI: {esp.label} ({esp.root})")
+        if "rgb" in keys and not a.remove:
+            chk = core.check_rgb_keyboard(core.driver_pid(os.path.join(core.oc_dir(esp), "config.plist")))
+            if chk.status in ("none", "maybe"):
+                print(f"  ! Keyboard RGB: {chk.message}")
+                if a.only == "rgb" and not a.yes and not a.dry_run and \
+                        input("   Install Keyboard RGB anyway? [y/N] ").strip().lower() not in ("y", "yes"):
+                    return
+            else:
+                print(f"  {'✓' if chk.status == 'supported' else '?'} Keyboard RGB: {chk.message}")
         if not a.yes and not a.dry_run:
             q = "Remove" if a.remove else "Install/update"
             if input(f"   {q} {' + '.join(keys)} here? [Y/n] ").strip().lower() not in ("", "y", "yes"):

@@ -16,7 +16,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 OWNER = "Howarddj"
 ESP_GUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 WINDOWS = sys.platform == "win32"
@@ -622,6 +622,15 @@ def driver_args(cfg_path):
     return None
 
 
+def driver_pid(cfg_path):
+    """A pid=XXXX in the RGB driver's Arguments, as an int, or None."""
+    try:
+        v = _arg_get(_split_args(driver_args(cfg_path) or ""), "pid")
+        return int(v, 16) if v else None
+    except (OSError, ValueError):
+        return None
+
+
 def boot_options(cfg_path):
     """(animate_on, profile_name_or_None) as the driver will see them."""
     words = _split_args(driver_args(cfg_path) or "")
@@ -686,6 +695,94 @@ def list_profiles(esp):
         return []
     return sorted((n for n in names if PROFILE_RE.match(n)), key=str.lower)
 
+
+
+# ----------------------------------------------------------------------------------------------------- RGB keyboard check
+# The USB IDs opencore-l5p-rgb's driver recognises (src/l5p.c, mKnownPids): ITE 048d:c9xx four-zone controllers.
+ITE_VID = 0x048D
+RGB_KNOWN_PIDS = {
+    0xC995: "2024 Legion 5 Pro", 0xC994: "2024 Legion 5", 0xC993: "2024 LOQ",
+    0xC985: "2023 Legion 5 Pro", 0xC984: "2023 Legion 5", 0xC983: "2023 LOQ",
+    0xC975: "2022 Legion 5", 0xC973: "2022 IdeaPad Gaming 3",
+    0xC965: "2021 Legion 5", 0xC963: "2021 IdeaPad Gaming 3",
+    0xC955: "2020 Legion 5",
+}
+
+
+@dataclass
+class RgbCheck:
+    status: str         # "supported", "maybe" (ITE c9xx not in the list), "none" (no such keyboard), "unknown"
+    message: str
+    model: str = ""     # this computer's model name, when it could be read
+    pid: int = 0
+
+
+def _usb_ids_linux():
+    ids = []
+    base = "/sys/bus/usb/devices"
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return None
+    for n in names:
+        try:
+            v = open(os.path.join(base, n, "idVendor")).read().strip()
+            p = open(os.path.join(base, n, "idProduct")).read().strip()
+            ids.append((int(v, 16), int(p, 16)))
+        except (OSError, ValueError):
+            continue
+    return ids
+
+
+def _usb_ids_windows():
+    out = run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+               "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+               "Where-Object { $_.InstanceId -match 'VID_048D&PID_' } | ForEach-Object { $_.InstanceId }"])
+    if out.returncode:
+        return None
+    ids = []
+    for m in re.finditer(r"VID_([0-9A-F]{4})&PID_([0-9A-F]{4})", out.stdout.upper()):
+        ids.append((int(m.group(1), 16), int(m.group(2), 16)))
+    return ids
+
+
+def _model_name():
+    try:
+        if WINDOWS:
+            out = run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                       "$p = Get-CimInstance Win32_ComputerSystemProduct; \"$($p.Vendor)|$($p.Version)|$($p.Name)\""])
+            vendor, version, name = (out.stdout.strip().split("|") + ["", "", ""])[:3]
+        else:
+            rd = lambda f: open(f"/sys/class/dmi/id/{f}").read().strip()
+            vendor, version, name = rd("sys_vendor"), rd("product_version"), rd("product_name")
+        # Lenovo puts the marketing name (e.g. "LOQ 15APH8") in product_version and a type number in product_name.
+        label = version if vendor.upper().startswith("LENOVO") and version else name
+        return f"{vendor} {label}".strip()
+    except Exception:
+        return ""
+
+
+def check_rgb_keyboard(extra_pid=None):
+    """Is there a keyboard the RGB driver can drive on THIS computer? extra_pid: a pid= from the driver's Arguments."""
+    model = _model_name()
+    ids = _usb_ids_windows() if WINDOWS else _usb_ids_linux()
+    on = f" on this computer ({model})" if model else " on this computer"
+    if ids is None:
+        return RgbCheck("unknown", "Couldn't check this computer's keyboard.", model)
+    known = dict(RGB_KNOWN_PIDS)
+    if extra_pid:
+        known.setdefault(extra_pid, "accepted with pid= in the driver's Arguments")
+    for v, p in ids:
+        if v == ITE_VID and p in known:
+            return RgbCheck("supported", f"Supported keyboard found: 048d:{p:04x} ({known[p]}).", model, p)
+    near = [p for v, p in ids if v == ITE_VID and (p & 0xFF00) == 0xC900]
+    if near:
+        p = near[0]
+        return RgbCheck("maybe", f"Found an ITE 048d:{p:04x} keyboard controller{on} that the driver doesn't know. "
+                                 f"It may work if you add pid={p:04x} to the driver's Arguments.", model, p)
+    return RgbCheck("none", f"No supported RGB keyboard{on}. The Keyboard RGB tool only works on 2020–2024 Lenovo "
+                            "Legion 5 / 5 Pro, LOQ and IdeaPad Gaming 3 laptops with a 4-zone RGB keyboard "
+                            "(USB 048d:c9xx). Installed here it does nothing.", model)
 
 
 # ----------------------------------------------------------------------------------------------------- l5prgbd

@@ -30,6 +30,10 @@ def _pick_fonts(root):
                  if f in have), font.nametofont("TkFixedFont", root).actual("family"))
 
 
+class _Cancel(Exception):
+    pass
+
+
 class App:
     def __init__(self, root, fixed_esp=None):
         self.root = root
@@ -45,6 +49,8 @@ class App:
         self.esp_var = tk.StringVar()
         self.status_labels = {}
         self.version_labels = {}
+        self.tool_btns = {}
+        self.rgb_check = None
         # Keyboard RGB extras
         self.animate_var = tk.BooleanVar(value=True)
         self.profile_var = tk.StringVar()
@@ -99,6 +105,9 @@ class App:
         s.configure("TButton", background=c["panel2"], foreground=c["fg"], borderwidth=0, padding=(14, 8))
         s.map("TButton", background=[("disabled", c["panel"]), ("active", c["border"])],
               foreground=[("disabled", c["dim"])])
+        s.configure("Tool.TButton", background=c["panel2"], foreground=c["fg"], padding=(12, 4), font=(FONT, 9, "bold"))
+        s.map("Tool.TButton", background=[("disabled", c["panel"]), ("active", c["accent"])],
+              foreground=[("disabled", c["dim"]), ("active", "#ffffff")])
         s.configure("Accent.TButton", background=c["accent"], foreground="#ffffff", font=(FONT, 10, "bold"))
         s.map("Accent.TButton", background=[("disabled", c["panel2"]), ("active", c["accent_hi"])])
         s.configure("TCombobox", fieldbackground=c["panel2"], background=c["panel2"], foreground=c["fg"],
@@ -129,7 +138,11 @@ class App:
         self.rescan_btn = ttk.Button(row, text="Rescan", command=self.refresh)
         self.rescan_btn.pack(side="left", padx=(8, 0))
 
-        ttk.Label(outer, text="TOOLS", style="Section.TLabel").pack(anchor="w", pady=(18, 6))
+        th = ttk.Frame(outer)
+        th.pack(fill="x", pady=(18, 6))
+        ttk.Label(th, text="TOOLS", style="Section.TLabel").pack(side="left")
+        ttk.Label(th, text="Tick the tools for Install all / Remove at the bottom, or use a tool's own button",
+                  style="BgDim.TLabel").pack(side="right")
         for t in core.TOOLS:
             card = tk.Frame(outer, bg=c["panel"], highlightthickness=1, highlightbackground=c["border"])
             card.pack(fill="x", pady=(0, 8))
@@ -138,8 +151,12 @@ class App:
             top = ttk.Frame(inner, style="Panel.TFrame")
             top.pack(fill="x")
             ttk.Checkbutton(top, text=t.name, variable=self.sel[t.key], style="Panel.TCheckbutton").pack(side="left")
+            b = ttk.Button(top, text="Install", style="Tool.TButton",
+                           command=lambda k=t.key: self._guard(self.do_install, [k]))
+            b.pack(side="right")
+            self.tool_btns[t.key] = b
             v = ttk.Label(top, text="", style="Dim.TLabel")
-            v.pack(side="right")
+            v.pack(side="right", padx=(0, 12))
             self.version_labels[t.key] = v
             ttk.Label(inner, text=f"{t.blurb}  ·  github.com/{core.OWNER}/{t.repo}", style="Dim.TLabel"
                       ).pack(anchor="w", padx=(26, 0))
@@ -148,6 +165,10 @@ class App:
             st.pack(fill="x", padx=(26, 0), pady=(4, 0))
             self.status_labels[t.key] = st
             if t.key == "rgb":
+                self.compat_label = tk.Label(inner, text="Checking this computer's keyboard…", bg=c["panel"],
+                                             fg=c["dim"], font=(FONT, 9), anchor="w", justify="left",
+                                             wraplength=600)
+                self.compat_label.pack(fill="x", padx=(26, 0), pady=(2, 0))
                 self._build_rgb_extras(inner)
 
         opt = ttk.Frame(outer)
@@ -157,9 +178,10 @@ class App:
 
         btns = ttk.Frame(outer)
         btns.pack(fill="x", pady=(14, 12))
-        self.install_btn = ttk.Button(btns, text="Install / Update", style="Accent.TButton", command=self.do_install)
+        self.install_btn = ttk.Button(btns, text="Install / Update all ticked", style="Accent.TButton",
+                                      command=lambda: self._guard(self.do_install))
         self.install_btn.pack(side="left")
-        self.remove_btn = ttk.Button(btns, text="Remove", command=self.do_remove)
+        self.remove_btn = ttk.Button(btns, text="Remove ticked", command=self.do_remove)
         self.remove_btn.pack(side="left", padx=(8, 0))
         self.status = ttk.Label(btns, text="", style="BgDim.TLabel")
         self.status.pack(side="right")
@@ -237,7 +259,7 @@ class App:
     def _set_busy(self, busy, text=""):
         self.busy = busy
         st = "disabled" if busy else "normal"
-        for b in (self.install_btn, self.remove_btn, self.rescan_btn):
+        for b in (self.install_btn, self.remove_btn, self.rescan_btn, *self.tool_btns.values()):
             b.configure(state=st)
         self.esp_box.configure(state="disabled" if busy else "readonly")
         self.profile_box.configure(state="disabled" if busy else "readonly")
@@ -274,6 +296,10 @@ class App:
             esps = [core.Esp(self.fixed_esp, f'{self.fixed_esp}  (chosen with --esp)', self.fixed_esp)] \
                 if self.fixed_esp and core.has_oc(self.fixed_esp) else self.finder.find()
             rels = {t.key: core.latest_release(t) for t in core.TOOLS}
+            try:
+                check = core.check_rgb_keyboard()
+            except Exception as e:
+                check = core.RgbCheck("unknown", f"Couldn't check this computer's keyboard ({e}).")
             pkg = None
             rgb = rels.get("rgb")
             if core.daemon_supported() and rgb and rgb.tag and not rgb.error:
@@ -285,7 +311,7 @@ class App:
                     self._log_threadsafe(f"  ! couldn't fetch l5prgbd: {e}")
 
             def apply():
-                self.esps, self.releases, self.daemon_pkg = esps, rels, pkg
+                self.esps, self.releases, self.daemon_pkg, self.rgb_check = esps, rels, pkg, check
                 if core.daemon_supported():
                     self.daemon_var.set(core.daemon_state()[0] != "missing")
                 self.esp_box["values"] = [e.label for e in esps]
@@ -308,6 +334,13 @@ class App:
             if rel is None:
                 continue
             vl.configure(text=f"latest {rel.tag}" if rel.tag else "no release")
+            btn = self.tool_btns[t.key]
+            if rel.error or not rel.tag or not esp:
+                btn.configure(text="Install", state="disabled")
+            else:
+                st0 = core.installed_state(esp, rel)
+                btn.configure(text={"missing": "Install", "current": "Reinstall"}.get(st0, "Update"),
+                              state="disabled" if self.busy else "normal")
             if rel.error and not rel.tag:
                 state = core.installed_any(esp, t) if esp else False
                 sl.configure(text=f"{rel.error}" + ("  ·  installed" if state else ""), fg=c["warn"])
@@ -324,6 +357,27 @@ class App:
             }[st]
             sl.configure(text=txt, fg=col)
         self._show_rgb_extras(esp)
+        self._show_compat(esp)
+
+    def effective_rgb_check(self, esp=None):
+        """The keyboard check, counting a pid= the user already put in the driver's Arguments as supported."""
+        chk = self.rgb_check
+        esp = esp or self.current_esp()
+        if chk and chk.status == "maybe" and esp:
+            pid = core.driver_pid(os.path.join(core.oc_dir(esp), "config.plist"))
+            if pid and pid == chk.pid:
+                return core.RgbCheck("supported", f"Keyboard 048d:{pid:04x} is accepted through pid= in the "
+                                                  "driver's Arguments.", chk.model, pid)
+        return chk
+
+    def _show_compat(self, esp):
+        c = self.c
+        chk = self.effective_rgb_check(esp)
+        if chk is None:
+            return
+        icon, col = {"supported": ("✓", c["ok"]), "maybe": ("!", c["warn"]), "none": ("⚠", c["bad"]),
+                     "unknown": ("?", c["dim"])}[chk.status]
+        self.compat_label.configure(text=f"{icon} {chk.message}", fg=col)
 
     def _show_rgb_extras(self, esp):
         c = self.c
@@ -376,14 +430,19 @@ class App:
         return keys
 
     # ------------------------------------------------------------------------------------------------- actions
-    def do_install(self):
+    def do_install(self, keys=None):
+        """keys: one tool's own button; None: every ticked tool (the button at the bottom)."""
         esp = self.current_esp()
         if not esp:
             messagebox.showerror("OpenCore Tools Installer", "No OpenCore EFI partition selected.")
             return
-        keys = self._chosen()
+        keys = keys or self._chosen()
         if not keys:
             return
+        if "rgb" in keys and not self._confirm_rgb(esp, alone=len(keys) == 1):
+            if len(keys) == 1:
+                return
+            keys = [k for k in keys if k != "rgb"]
         rels = [self.releases[k] for k in keys if self.releases.get(k)]
         bad = [r for r in rels if r.error or not r.tag]
         ok = [r for r in rels if not (r.error or not r.tag)]
@@ -408,6 +467,29 @@ class App:
             core.install(esp, ok, config=self.config_var.get(), log=self._log_threadsafe, boot=boot, daemon=daemon)
             self._log_threadsafe("Done. Reboot and pick the new entries in the OpenCore picker.")
         self._worker(work, "Installing…")
+
+    def _guard(self, fn, *a):
+        try:
+            fn(*a)
+        except _Cancel:
+            pass
+
+    def _confirm_rgb(self, esp, alone):
+        """Warn before installing the RGB tool on a computer without a keyboard it supports. True = go ahead."""
+        chk = self.effective_rgb_check(esp)
+        if chk is None or chk.status in ("supported", "unknown"):
+            return True
+        extra = ("\n\nIf this EFI partition is for another computer that has a supported keyboard, "
+                 "installing is fine.")
+        if alone:
+            return messagebox.askyesno("Keyboard RGB may not work here",
+                                       chk.message + extra + "\n\nInstall Keyboard RGB anyway?", icon="warning")
+        a = messagebox.askyesnocancel("Keyboard RGB may not work here",
+                                      chk.message + extra + "\n\nYes: install it anyway with the others\n"
+                                      "No: skip Keyboard RGB, install the others", icon="warning")
+        if a is None:
+            raise _Cancel()
+        return a
 
     def do_remove(self):
         esp = self.current_esp()

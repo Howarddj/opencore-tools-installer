@@ -23,8 +23,10 @@ Neither needs Python or anything else installed.
 
 - **Finds the EFI partition** that has `EFI/OC/OpenCore.efi` on it. It mounts it if needed on Linux, or gives it a drive letter on Windows, and undoes that when you close the app. If there's more than one, you pick from the list.
 - **Shows each tool's state:** not installed, up to date, or update available. It works this out by comparing the files on the partition with the SHA-256 of the latest GitHub release.
-- **Install / Update** downloads the latest release of each ticked tool and checks it against the SHA-256 that GitHub publishes. It copies only the files that changed, then adds any missing config.plist entries.
-- **Remove** deletes the files and their config.plist entries.
+- **Each tool has its own button**: *Install*, *Update* or *Reinstall*, depending on what's on the partition. It installs just that tool. *Reinstall* also puts back config.plist entries that have gone missing.
+- **Install / Update all ticked**, at the bottom, does the same for every ticked tool. Each download is checked against the SHA-256 that GitHub publishes, only changed files are copied, and any missing config.plist entries are added.
+- **Remove ticked** deletes the ticked tools' files and their config.plist entries.
+- **Keyboard check:** the Keyboard RGB card says whether this computer has a keyboard the tool supports. Those are the 2020–2024 Lenovo Legion 5 / 5 Pro, LOQ and IdeaPad Gaming 3 4-zone RGB keyboards, USB `048d:c9xx`. If it doesn't, the card shows a red warning and installing Keyboard RGB asks first. From *Install all*, you can skip just that tool. If there's an ITE `048d:c9xx` controller that the driver doesn't list, it suggests adding `pid=XXXX` to the driver's Arguments, and once you have, it counts as supported. The check looks at the computer the app runs on, so ignore it if you're preparing a partition for another laptop.
 
 **config.plist:** before changing it, the app saves a copy as `config.plist.bak-<date>`. It changes only the entries it adds or removes, so the rest of the file stays exactly as it was. Before it writes, it re-reads the edited file to make sure it says exactly what was intended. Each run makes one backup, and never overwrites an earlier one. Entries you already have are left alone, including disabled ones. It warns you if `NVRAM → WriteFlash` is false, because then colours saved from Keyboard RGB won't survive a reboot. Untick *Add / remove the config.plist entries* to only copy files.
 
@@ -53,7 +55,7 @@ The same binary works without the window:
 
 ```sh
 sudo ./opencore-tools-installer-linux-x86_64 --cli                 # all three tools
-sudo ./opencore-tools-installer-linux-x86_64 --cli --only bootmgr  # or partmgr, rgb
+sudo ./opencore-tools-installer-linux-x86_64 --cli --only bootmgr  # or partmgr, rgb (warns if this computer has no supported RGB keyboard)
 sudo ./opencore-tools-installer-linux-x86_64 --cli --remove
 sudo ./opencore-tools-installer-linux-x86_64 --cli --dry-run       # show what would happen
 sudo ./opencore-tools-installer-linux-x86_64 --cli --esp /efi -y   # this ESP, no questions

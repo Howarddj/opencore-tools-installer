@@ -110,6 +110,8 @@ jobs:
           Run "--remove --remove-profiles"
           Check removed $o --profiles no
       - name: Self-update (a build that says it's 1.0.0 updates itself from the latest release)
+        # Not on tag builds: there the latest release is the one being built and has no binaries yet.
+        if: github.ref_type != 'tag'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |

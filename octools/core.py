@@ -16,7 +16,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 OWNER = "Howarddj"
 ESP_GUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 WINDOWS = sys.platform == "win32"

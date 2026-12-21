@@ -110,8 +110,6 @@ jobs:
           Run "--remove --remove-profiles"
           Check removed $o --profiles no
       - name: Self-update (a build that says it's 1.0.0 updates itself from the latest release)
-        # Not on tag builds: there the latest release is the one being built and has no binaries yet.
-        if: github.ref_type != 'tag'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -131,9 +129,16 @@ jobs:
             F=upd/app
             test "$(stat -c %a upd/app)" = 750
           fi
+          # The newest published release that has this binary (one still building, like this tag's, is skipped).
           want=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
-              https://api.github.com/repos/${{ github.repository }}/releases/latest \
-              | python -c "import json,sys; print([a['digest'][7:] for a in json.load(sys.stdin)['assets'] if a['name']=='${{ matrix.bin }}'][0])")
+              "https://api.github.com/repos/${{ github.repository }}/releases?per_page=15" \
+              | python -c "
+          import json, re, sys
+          rs = [r for r in json.load(sys.stdin) if not r['draft'] and not r['prerelease']
+                and any(a['name'] == '${{ matrix.bin }}' for a in r['assets'])]
+          v = lambda r: tuple(int(x) for x in re.findall(r'\d+', r['tag_name'])[:3])
+          r = max(rs, key=v)
+          print(next(a['digest'][7:] for a in r['assets'] if a['name'] == '${{ matrix.bin }}'))")
           got=$(python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" $F)
           echo "latest release: $want"; echo "after update:   $got"
           test "$want" = "$got"

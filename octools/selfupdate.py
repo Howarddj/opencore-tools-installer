@@ -51,22 +51,33 @@ class Update:
 
 
 def check():
+    """The newest published release that has a binary for this system. A release whose build is still running
+    (no binary yet) is passed over, so nobody is offered an update they can't download."""
     up = Update()
     try:
-        data = json.loads(core.http_get(f"https://api.github.com/repos/{core.OWNER}/{REPO}/releases/latest",
-                                        "application/vnd.github+json"))
+        releases = json.loads(core.http_get(f"https://api.github.com/repos/{core.OWNER}/{REPO}/releases?per_page=15",
+                                            "application/vnd.github+json"))
     except Exception as e:
         up.error = f"couldn't check for updates ({e})"
         return up
+    usable = []
+    for r in releases:
+        if r.get("draft") or r.get("prerelease") or not parse_version(r.get("tag_name", "")):
+            continue
+        if any(a["name"] == ASSET for a in r.get("assets", [])):
+            usable.append(r)
+    if not usable:
+        up.error = f"no release has {ASSET} yet"
+        return up
+    data = max(usable, key=lambda r: parse_version(r["tag_name"]))
     up.tag, up.notes, up.page = data.get("tag_name", ""), data.get("body") or "", data.get("html_url", "")
     latest, mine = parse_version(up.tag), parse_version(core.APP_VERSION)
     up.newer = bool(latest and mine and latest > mine)
     assets = {a["name"]: a for a in data.get("assets", [])}
-    a = assets.get(ASSET)
-    if a:
-        up.url = a["browser_download_url"]
-        d = a.get("digest") or ""
-        up.sha = d[7:].lower() if d.startswith("sha256:") else ""
+    a = assets[ASSET]
+    up.url = a["browser_download_url"]
+    d = a.get("digest") or ""
+    up.sha = d[7:].lower() if d.startswith("sha256:") else ""
     if not up.sha and "SHA256SUMS" in assets:
         try:
             for line in core.http_get(assets["SHA256SUMS"]["browser_download_url"]).decode().splitlines():
@@ -75,8 +86,6 @@ def check():
                     up.sha = m.group(1).lower()
         except Exception:
             pass
-    if up.newer and not up.url:
-        up.error = f"{up.tag} has no {ASSET} yet (its build may still be running)"
     return up
 
 

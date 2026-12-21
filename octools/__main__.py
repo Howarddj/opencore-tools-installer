@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-from . import core
+from . import core, selfupdate
 
 
 def _self_cmd():
@@ -53,10 +53,37 @@ def _attach_console():
             sys.stdin = open("CONIN$", "r")
 
 
+def cli_update(a):
+    """--update: replace this binary with the latest release."""
+    up = selfupdate.check()
+    if up.error and not up.newer:
+        sys.exit(f"error: {up.error}")
+    if not up.newer:
+        print(f":: Already up to date ({core.APP_VERSION}).")
+        return
+    print(f":: {up.tag} is available (you have {core.APP_VERSION}).")
+    if not selfupdate.frozen():
+        sys.exit("Running from source: update it with git pull.")
+    if not a.yes and input("   Update now? [Y/n] ").strip().lower() not in ("", "y", "yes"):
+        return
+    try:
+        selfupdate.apply(up)
+    except (core.InstallError, OSError) as e:
+        sys.exit(f"error: {e}")
+    print(":: Done. Run it again to use the new version.")
+
+
 def cli(a):
     _attach_console()
     log = print
-    if not core.is_admin() and not a.dry_run:
+    if a.update:
+        return cli_update(a)
+    if not a.no_update_check:
+        up = selfupdate.check()
+        if up.newer:
+            print(f":: OpenCore Tools Installer {up.tag} is available (you have {core.APP_VERSION}); "
+                  "update with --update.")
+    if not core.is_admin() and not a.dry_run and not a.update:
         sys.exit("Run it as " + ("administrator" if core.WINDOWS else "root (sudo)") +
                  ": it has to write to the EFI partition.")
     keys = [t.key for t in core.TOOLS] if a.only == "all" else [a.only]
@@ -140,6 +167,7 @@ def cli(a):
 
 
 def main():
+    selfupdate.cleanup_old()     # first, so even --version clears a leftover .old
     p = argparse.ArgumentParser(prog="opencore-tools-installer",
                                 description="Install or update opencore-partmgr and opencore-l5p-rgb on the OpenCore "
                                             "EFI partition. Opens a window unless --cli is given.")
@@ -162,6 +190,8 @@ def main():
                         "--remove, remove it too")
     s.add_argument("--no-service", dest="service", action="store_false", help="Linux: leave l5prgbd alone")
     g.add_argument("--remove-profiles", action="store_true", help="with --remove: also delete EFI/OC/RgbProfiles")
+    p.add_argument("--update", action="store_true", help="with --cli: update this app to its latest release and exit")
+    p.add_argument("--no-update-check", action="store_true", help="with --cli: don't check GitHub for a newer app")
     p.add_argument("--version", action="version", version=core.APP_VERSION)
     a = p.parse_args()
 

@@ -30,6 +30,16 @@ Neither needs Python or anything else installed.
 
 **config.plist:** before changing it, the app saves a copy as `config.plist.bak-<date>`. It changes only the entries it adds or removes, so the rest of the file stays exactly as it was. Before it writes, it re-reads the edited file to make sure it says exactly what was intended. Each run makes one backup, and never overwrites an earlier one. Entries you already have are left alone, including disabled ones. It warns you if `NVRAM → WriteFlash` is false, because then colours saved from Keyboard RGB won't survive a reboot. Untick *Add / remove the config.plist entries* to only copy files.
 
+## Updating the app itself
+
+When it starts, the app asks GitHub whether this repo has a newer release; *Check for updates* asks again. If there is one, a bar under the title shows the new version, with **What's new** for the release notes and **Update now**.
+
+**Update now** downloads the binary for your system from that release. It's only used if its SHA-256 matches the one GitHub publishes. The app then puts it in place of itself and restarts, and nothing on the EFI partition is touched.
+- **Linux:** the new file replaces the old one at the same path, with the same owner and permissions, so updating while running through pkexec doesn't leave a root-owned file.
+- **Windows:** a running `.exe` can't be overwritten, so it's renamed to `OpenCore-Tools-Installer.exe.old` and the new one takes its name. The next start deletes the `.old` file.
+
+From a terminal: `--cli --update` updates and exits. Other `--cli` runs print a line when a newer version exists; `--no-update-check` turns that off. Running from a source checkout, it tells you to `git pull` instead.
+
 ## Keyboard RGB extras
 
 The Keyboard RGB card also covers the newer parts of [opencore-l5p-rgb](https://github.com/Howarddj/opencore-l5p-rgb) (v0.5.0 and later):
@@ -86,6 +96,6 @@ pyinstaller --onefile --windowed --name opencore-tools-installer --collect-data 
 sudo -E python3 octools-installer.py
 ```
 
-It needs Python 3.9 or newer with Tk 8.6 (`pacman -S tk`). The CI builds both binaries on every push. It then uses each binary to install all three tools into OpenCore 1.0.8's EFI folder and checks the files and config.plist. It sets and clears the Keyboard RGB boot options with a test profile, re-runs, then removes everything and checks that profiles are kept unless asked and that config.plist matches the original byte for byte. On Linux it also installs, updates and removes the l5prgbd service on the runner. It also runs the partition search on the runner's real EFI partition and starts the window. Pushing a `v*` tag publishes a release with both binaries and `SHA256SUMS`.
+It needs Python 3.9 or newer with Tk 8.6 (`pacman -S tk`). The CI builds both binaries on every push. It then uses each binary to install all three tools into OpenCore 1.0.8's EFI folder and checks the files and config.plist. It sets and clears the Keyboard RGB boot options with a test profile, re-runs, then removes everything and checks that profiles are kept unless asked and that config.plist matches the original byte for byte. On Linux it also installs, updates and removes the l5prgbd service on the runner. It also runs the partition search on the runner's real EFI partition and starts the window. For the self-update, it builds a copy that says it's version 1.0.0, has it update itself from the latest release, and checks that the file is then byte-for-byte that release's binary. On Windows it also checks that a leftover `.old` file is deleted at start. Pushing a `v*` tag publishes a release with both binaries and `SHA256SUMS`.
 
 MIT licence.

@@ -2,13 +2,14 @@
 
 import os
 import queue
+import re
 import shutil
 import tempfile
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from . import core
+from . import core, selfupdate
 
 DARK = dict(bg="#16181d", panel="#20232a", panel2="#2a2e37", fg="#e6e8ee", dim="#9aa1ad", accent="#4c8dff",
             accent_hi="#6aa2ff", ok="#3ecf8e", warn="#f2b84b", bad="#ff6b6b", border="#323743", log="#121418")
@@ -67,6 +68,7 @@ class App:
         self._build()
         root.after(80, self._pump)
         self.refresh()
+        self.check_update()
 
     # ------------------------------------------------------------------------------------------------- layout
     def _style(self):
@@ -128,6 +130,22 @@ class App:
         head.pack(fill="x")
         ttk.Label(head, text="OpenCore Tools Installer", style="Title.TLabel").pack(side="left")
         ttk.Label(head, text=f"v{core.APP_VERSION}", style="BgDim.TLabel").pack(side="left", padx=(10, 0), pady=(7, 0))
+        self.check_btn = ttk.Button(head, text="Check for updates", style="Tool.TButton",
+                                    command=lambda: self.check_update(manual=True))
+        self.check_btn.pack(side="right", pady=(4, 0))
+
+        # Update bar: packed under the title only when a newer release exists.
+        self.upd_bar = tk.Frame(outer, bg="#1d2a44", highlightthickness=1, highlightbackground=c["accent"])
+        self.upd_anchor = ttk.Frame(outer, height=0)
+        self.upd_anchor.pack(fill="x")
+        self.upd_text = tk.Label(self.upd_bar, text="", bg="#1d2a44", fg=c["fg"], font=(FONT, 10, "bold"),
+                                 anchor="w", justify="left")
+        self.upd_text.pack(side="left", padx=(12, 8), pady=8, fill="x", expand=True)
+        self.upd_btn = ttk.Button(self.upd_bar, text="Update now", style="Accent.TButton", command=self.do_update)
+        self.upd_btn.pack(side="right", padx=(0, 10), pady=6)
+        self.notes_btn = ttk.Button(self.upd_bar, text="What's new", style="Tool.TButton", command=self.show_notes)
+        self.notes_btn.pack(side="right", padx=(0, 8), pady=6)
+        self.update_info = None
 
         ttk.Label(outer, text="EFI PARTITION", style="Section.TLabel").pack(anchor="w", pady=(18, 6))
         row = ttk.Frame(outer)
@@ -521,6 +539,78 @@ class App:
                         daemon=daemon, daemon_pkg=self.daemon_pkg)
             self._log_threadsafe("Done.")
         self._worker(work, "Removing…")
+
+    # ------------------------------------------------------------------------------------------------- self-update
+    def check_update(self, manual=False):
+        """Ask GitHub for a newer release of this app, in the background."""
+        self.check_btn.configure(state="disabled")
+
+        def work():
+            up = selfupdate.check()
+
+            def show():
+                self.check_btn.configure(state="normal")
+                self.update_info = up
+                if up.error and not up.newer:
+                    self._write(f"  · {up.error}")
+                    if manual:
+                        messagebox.showwarning("OpenCore Tools Installer", up.error.capitalize())
+                    return
+                if not up.newer:
+                    if manual:
+                        messagebox.showinfo("OpenCore Tools Installer",
+                                            f"You have the latest version ({core.APP_VERSION}).")
+                    return
+                self._write(f"Update available: {up.tag} (you have {core.APP_VERSION})")
+                if selfupdate.frozen():
+                    self.upd_text.configure(text=f"Version {up.tag.lstrip('v')} is available "
+                                                 f"(you have {core.APP_VERSION}).")
+                    self.upd_btn.configure(state="normal" if up.url else "disabled")
+                    if not up.url:
+                        self.upd_text.configure(text=self.upd_text.cget("text") + "  " + up.error)
+                else:
+                    self.upd_text.configure(text=f"Version {up.tag.lstrip('v')} is available. You're running from "
+                                                 "source: update it with git pull.")
+                    self.upd_btn.pack_forget()
+                self.upd_bar.pack(fill="x", pady=(12, 0), after=self.upd_anchor)
+            self._ui(show)
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_notes(self):
+        up = self.update_info
+        if not up:
+            return
+        notes = re.sub(r"\*\*|`", "", up.notes or "No release notes.").strip()
+        if len(notes) > 1500:
+            notes = notes[:1500].rsplit("\n", 1)[0] + "\n…"
+        messagebox.showinfo(f"What's new in {up.tag}", notes + (f"\n\n{up.page}" if up.page else ""))
+
+    def do_update(self):
+        up = self.update_info
+        if not up or not up.newer:
+            return
+        if self.busy:
+            messagebox.showinfo("OpenCore Tools Installer", "Wait for the current job to finish first.")
+            return
+        if not messagebox.askyesno("Update OpenCore Tools Installer",
+                                   f"Update to {up.tag} now?\n\nThe app downloads it, checks its checksum, "
+                                   "replaces itself and restarts. Nothing on the EFI partition changes."):
+            return
+
+        def work():
+            path = selfupdate.apply(up, log=self._log_threadsafe)
+
+            def restart():
+                self._write("Restarting…")
+                self.root.update()
+                try:
+                    self.finder.release()
+                    shutil.rmtree(self.work, ignore_errors=True)
+                finally:
+                    selfupdate.restart(path)
+                    self.root.destroy()
+            self._ui(lambda: self.root.after(600, restart))
+        self._worker(work, "Updating the app…")
 
     def close(self):
         if self.busy and not messagebox.askyesno("OpenCore Tools Installer", "It's still working. Quit anyway?"):

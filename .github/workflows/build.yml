@@ -109,6 +109,41 @@ jobs:
           Run ""
           Run "--remove --remove-profiles"
           Check removed $o --profiles no
+      - name: Self-update (a build that says it's 1.0.0 updates itself from the latest release)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          sed -i.bak 's/^APP_VERSION = ".*"/APP_VERSION = "1.0.0"/' octools/core.py
+          pyinstaller --onefile --windowed --noconfirm --name oldapp --distpath oldbuild --workpath oldwork \
+              --hidden-import certifi --collect-data certifi octools-installer.py >/dev/null
+          mv octools/core.py.bak octools/core.py
+          mkdir -p upd
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp oldbuild/oldapp.exe upd/app.exe
+            pwsh -c '$p = Start-Process upd\app.exe -ArgumentList "--cli --update -y" -Wait -PassThru; exit $p.ExitCode'
+            F=upd/app.exe
+            test -f upd/app.exe.old    # the running .exe was renamed out of the way
+          else
+            cp oldbuild/oldapp upd/app && chmod 750 upd/app
+            upd/app --cli --update -y
+            F=upd/app
+            test "$(stat -c %a upd/app)" = 750
+          fi
+          want=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
+              https://api.github.com/repos/${{ github.repository }}/releases/latest \
+              | python -c "import json,sys; print([a['digest'][7:] for a in json.load(sys.stdin)['assets'] if a['name']=='${{ matrix.bin }}'][0])")
+          got=$(python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" $F)
+          echo "latest release: $want"; echo "after update:   $got"
+          test "$want" = "$got"
+      - name: Self-update clean-up (this build removes a leftover .old at start)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory cleanup -Force | Out-Null
+          Copy-Item "out\${{ matrix.bin }}" cleanup\app.exe
+          Set-Content cleanup\app.exe.old "leftover"
+          $p = Start-Process cleanup\app.exe -ArgumentList "--version" -Wait -PassThru
+          if (Test-Path cleanup\app.exe.old) { throw "app.exe.old was not cleaned up" }
       - name: Partition search (real ESP without OpenCore; mounts it, finds nothing, unmounts)
         if: runner.os == 'Linux'
         run: |
